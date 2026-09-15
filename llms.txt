@@ -1,0 +1,33 @@
+# google-search-console-api
+
+> Unofficial async Rust client for the Google Search Console API (Webmasters API v3 + Search Console API v1).
+> Crate: https://crates.io/crates/google-search-console-api — Docs: https://docs.rs/google-search-console-api
+
+## How to use
+
+- Add `google-search-console-api = "0.3"` and `tokio = { version = "1", features = ["full"] }`.
+- Entry point is the unit struct `SearchConsoleApi`. Each method returns an endpoint client:
+  `search_analytics()`, `sitemaps()`, `sites()`, `url_inspection()`, `mobile_friendly_test()`.
+- All methods are `async` and take an OAuth2 access token as `&str` (Mobile-Friendly Test takes an API key instead).
+  The crate does not perform OAuth itself; obtain a token with e.g. `yup-oauth2` and scope
+  `https://www.googleapis.com/auth/webmasters.readonly` (or `.../webmasters` for write operations).
+- Site URL is the property string exactly as in Search Console: `https://example.com/` or `sc-domain:example.com`.
+- Every call returns `Result<T, GoogleApiError>`; variants: `Connection(String)`, `JsonParse(String)`,
+  `Api { status: u16, message: String }`, `Auth(String)`.
+
+## Key types
+
+- `search_analytics::query::SearchAnalyticsQueryRequest::builder(start_date, end_date)` with
+  `.dimensions(Vec<types::Dimension>)`, `.search_type(SearchType)`, `.dimension_filter_groups(..)`,
+  `.aggregation_type(..)`, `.row_limit(usize)`, `.start_row(usize)`, `.data_state(DataState)`, `.build()`.
+- `types::Dimension`: `Country | Device | Page | Query | SearchAppearance | Date`.
+- `SearchAnalyticsQueryResponse { rows: Option<Vec<SearchAnalyticsQueryResponseRow>>, .. }`,
+  row fields: `keys, clicks, impressions, ctr, position`.
+- `url_inspection::RequestUrlInspection { inspection_url, site_url, language_code }` → `ResponseInspectionResult`.
+- `mobile_friendly_test::RequestMobileFriendlyTest::new(url).with_screenshot()`.
+
+## Files
+
+- README.md: full examples for every endpoint, authentication, error handling, FAQ.
+- src/lib.rs: endpoint clients and crate-level docs.
+- src/search_analytics/query.rs, src/types.rs, src/url_inspection/mod.rs, src/sitemaps/mod.rs, src/sites/mod.rs, src/mobile_friendly_test/mod.rs: request/response types.

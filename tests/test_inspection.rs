@@ -26,7 +26,7 @@ async fn test_sitemaps() {
         std::env::var("TEST_SITE_URL").expect("TEST_SITE_URL environment variable is required");
     let res = SearchConsoleApi::url_inspection()
         .inspect(
-            token.as_str(),
+            token.token().expect("access token"),
             &RequestUrlInspection {
                 site_url: site_url.clone(),
                 inspection_url: site_url,

@@ -32,7 +32,7 @@ async fn export(start_date: &str, end_date: &str) {
         std::env::var("TEST_SITE_URL").expect("TEST_SITE_URL environment variable is required");
     let res = SearchConsoleApi::search_analytics()
         .query(
-            token.as_str(),
+            token.token().expect("access token"),
             &site_url,
             SearchAnalyticsQueryRequest {
                 start_date: start_date.to_string(),

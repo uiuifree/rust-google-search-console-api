@@ -26,12 +26,16 @@ async fn test_sitemaps() {
     let token = test_token().await;
     println!("{:?}", token);
     let res = SearchConsoleApi::sitemaps()
-        .submit(token.as_str(), &test_site, &test_sitemap)
+        .submit(
+            token.token().expect("access token"),
+            &test_site,
+            &test_sitemap,
+        )
         .await;
     assert!(res.is_ok(), "{:?}", res.err().unwrap().to_string());
 
     let res = SearchConsoleApi::sitemaps()
-        .list(token.as_str(), &test_site)
+        .list(token.token().expect("access token"), &test_site)
         .await;
     assert!(res.is_ok(), "{:?}", res.err());
 
@@ -41,13 +45,21 @@ async fn test_sitemaps() {
     for row in sitemap.sitemap {
         let path = row.path.unwrap_or_default();
         let res = SearchConsoleApi::sitemaps()
-            .get(token.as_str(), &test_site, path.as_str())
+            .get(
+                token.token().expect("access token"),
+                &test_site,
+                path.as_str(),
+            )
             .await;
         assert!(res.is_ok(), "{:?}", res.err());
         println!("{:?}", res.unwrap())
     }
     let res = SearchConsoleApi::sitemaps()
-        .delete(token.as_str(), &test_site, &test_sitemap)
+        .delete(
+            token.token().expect("access token"),
+            &test_site,
+            &test_sitemap,
+        )
         .await;
     assert!(res.is_ok(), "{:?}", res.err());
 }

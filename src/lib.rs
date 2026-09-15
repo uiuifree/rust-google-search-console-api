@@ -1,14 +1,30 @@
-//! # Google Search Console API Client
+//! # Google Search Console API client for Rust
 //!
-//! An unofficial Rust client library for the Google Search Console API.
+//! An unofficial, async Rust client for the
+//! [Google Search Console API](https://developers.google.com/webmaster-tools) (formerly the Webmasters API).
+//! Use it to pull search performance data (clicks, impressions, CTR, average position), manage
+//! sitemaps and properties, and run URL Inspection from SEO dashboards, reporting pipelines or
+//! deploy scripts.
 //!
-//! ## Features
+//! ## Supported endpoints
 //!
-//! - **Search Analytics** - Query search performance data
-//! - **Sitemaps** - Manage sitemaps
-//! - **Sites** - Manage sites
-//! - **URL Inspection** - Inspect URLs for indexing status
-//! - **Mobile Friendly Test** - Test mobile friendliness
+//! | Feature | Entry point |
+//! | --- | --- |
+//! | Search Analytics (`searchanalytics.query`) | [`SearchConsoleApi::search_analytics`] |
+//! | Sitemaps: list / get / submit / delete | [`SearchConsoleApi::sitemaps`] |
+//! | Sites (properties): list / get / add / delete | [`SearchConsoleApi::sites`] |
+//! | URL Inspection: index status, AMP, mobile usability, rich results | [`SearchConsoleApi::url_inspection`] |
+//! | Mobile-Friendly Test (API key) | [`SearchConsoleApi::mobile_friendly_test`] |
+//!
+//! ## Authentication
+//!
+//! Every method except the Mobile-Friendly Test takes an OAuth2 access token as a plain `&str`.
+//! The crate does not implement an OAuth flow; obtain a token with a crate such as `yup-oauth2`
+//! using the scope `https://www.googleapis.com/auth/webmasters.readonly` (read) or
+//! `https://www.googleapis.com/auth/webmasters` (read and write).
+//!
+//! Site URLs are passed exactly as Search Console shows the property: `https://example.com/`
+//! for a URL-prefix property or `sc-domain:example.com` for a domain property.
 //!
 //! ## Example
 //!
@@ -18,7 +34,7 @@
 //! use google_search_console_api::types::Dimension;
 //!
 //! #[tokio::main]
-//! async fn main() {
+//! async fn main() -> Result<(), google_search_console_api::GoogleApiError> {
 //!     let token = "your_oauth_token";
 //!     let site_url = "https://example.com/";
 //!
@@ -29,9 +45,20 @@
 //!
 //!     let response = SearchConsoleApi::search_analytics()
 //!         .query(token, site_url, request)
-//!         .await;
+//!         .await?;
+//!
+//!     for row in response.rows.unwrap_or_default() {
+//!         println!("{:?} clicks={:?} impressions={:?}", row.keys, row.clicks, row.impressions);
+//!     }
+//!     Ok(())
 //! }
 //! ```
+//!
+//! ## Errors
+//!
+//! All methods return `Result<T, `[`GoogleApiError`]`>`. Network failures, invalid JSON,
+//! non-2xx responses (with the HTTP status and body) and authentication problems are each a
+//! separate variant, and the type implements [`std::error::Error`].
 
 mod error;
 mod http;

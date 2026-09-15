@@ -21,7 +21,9 @@ async fn test_token() -> AccessToken {
 async fn test_sitemaps() {
     let token = test_token().await;
     println!("{:?}", token);
-    let res = SearchConsoleApi::sites().list(token.as_str()).await;
+    let res = SearchConsoleApi::sites()
+        .list(token.token().expect("access token"))
+        .await;
     println!("{:?}", res);
     assert!(res.is_ok(), "{:?}", res.err().unwrap().to_string());
 }
