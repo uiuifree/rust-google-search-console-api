@@ -18,10 +18,12 @@ async fn test_token() -> AccessToken {
 }
 
 #[tokio::test]
+#[ignore = "calls the real Google API: needs a service account key in ./test.json"]
 async fn test_sitemaps() {
     let token = test_token().await;
     println!("{:?}", token);
-    let res = SearchConsoleApi::sites()
+    let res = SearchConsoleApi::new()
+        .sites()
         .list(token.token().expect("access token"))
         .await;
     println!("{:?}", res);

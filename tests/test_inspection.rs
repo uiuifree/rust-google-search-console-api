@@ -19,12 +19,14 @@ async fn test_token() -> AccessToken {
 }
 
 #[tokio::test]
+#[ignore = "calls the real Google API: needs a service account key in ./test.json and TEST_SITE_URL"]
 async fn test_sitemaps() {
     let token = test_token().await;
     println!("{:?}", token);
     let site_url =
         std::env::var("TEST_SITE_URL").expect("TEST_SITE_URL environment variable is required");
-    let res = SearchConsoleApi::url_inspection()
+    let res = SearchConsoleApi::new()
+        .url_inspection()
         .inspect(
             token.token().expect("access token"),
             &RequestUrlInspection {

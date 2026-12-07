@@ -1,148 +1,84 @@
 use crate::error::GoogleApiError;
-use serde_json::json;
-use std::fmt::Debug;
+use crate::SearchConsoleApi;
+use reqwest::header::{ACCEPT, CONTENT_LENGTH};
+use reqwest::{Method, RequestBuilder};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
-#[derive(Default, Debug)]
-pub(crate) struct HttpClient {}
-
-impl HttpClient {
-    pub async fn get<T, U>(token: &str, url: &str, params: U) -> Result<T, GoogleApiError>
-    where
-        T: for<'de> serde::Deserialize<'de>,
-        U: serde::Serialize + std::fmt::Debug,
-    {
-        let mut request = reqwest::Client::new()
-            .get(url)
-            .header("Authorization", format!("Bearer {}", token));
-
-        let q = json!(params).to_string();
-        if !q.is_empty() && q != "{}" {
-            request = request.json(&q);
-        } else {
-            request = request.header("Accept", "application/json");
-        }
-
-        let response = request
-            .send()
-            .await
-            .map_err(|e| GoogleApiError::Connection(e.to_string()))?;
-
-        let status = response.status().as_u16();
-        let value = response
-            .text()
-            .await
-            .map_err(|e| GoogleApiError::Connection(e.to_string()))?;
-
-        if !(200..300).contains(&status) {
-            return Err(GoogleApiError::Api {
-                status,
-                message: value,
-            });
-        }
-
-        serde_json::from_str(&value).map_err(|_| GoogleApiError::JsonParse(value))
+impl SearchConsoleApi {
+    /// Sends a GET (no request body) and reads the JSON response.
+    pub(crate) async fn get<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        token: &str,
+    ) -> Result<T, GoogleApiError> {
+        parse(fetch(self.request(Method::GET, url, token)).await?)
     }
 
-    pub async fn post<T, U>(token: &str, url: &str, params: U) -> Result<T, GoogleApiError>
-    where
-        T: for<'de> serde::Deserialize<'de>,
-        U: serde::Serialize + std::fmt::Debug,
-    {
-        let mut request = reqwest::Client::new().post(url);
-
-        if !token.is_empty() {
-            request = request.header("Authorization", format!("Bearer {}", token));
-        }
-
-        let response = request
-            .json(&json!(params))
-            .send()
-            .await
-            .map_err(|e| GoogleApiError::Connection(e.to_string()))?;
-
-        let status = response.status().as_u16();
-        let value = response
-            .text()
-            .await
-            .map_err(|e| GoogleApiError::Connection(e.to_string()))?;
-
-        if !(200..300).contains(&status) {
-            return Err(GoogleApiError::Api {
-                status,
-                message: value,
-            });
-        }
-
-        serde_json::from_str(&value).map_err(|_| GoogleApiError::JsonParse(value))
+    /// Sends a POST with a JSON body and reads the JSON response.
+    pub(crate) async fn post<T: DeserializeOwned, B: Serialize>(
+        &self,
+        url: &str,
+        token: &str,
+        body: &B,
+    ) -> Result<T, GoogleApiError> {
+        parse(fetch(self.request(Method::POST, url, token).json(body)).await?)
     }
 
-    pub async fn put<T, U>(token: &str, url: &str, params: U) -> Result<T, GoogleApiError>
-    where
-        T: for<'de> serde::Deserialize<'de>,
-        U: serde::Serialize + std::fmt::Debug,
-    {
-        let response = reqwest::Client::new()
-            .put(url)
-            .header("Authorization", format!("Bearer {}", token))
-            .json(&json!(params))
-            .send()
-            .await
-            .map_err(|e| GoogleApiError::Connection(e.to_string()))?;
-
-        let status = response.status().as_u16();
-        let value = response
-            .text()
-            .await
-            .map_err(|e| GoogleApiError::Connection(e.to_string()))?;
-
-        if !(200..300).contains(&status) {
-            return Err(GoogleApiError::Api {
-                status,
-                message: value,
-            });
-        }
-
-        let value = if value.is_empty() {
-            "{}".to_string()
+    /// Sends a PUT or DELETE without a request body, for operations whose
+    /// response has no body either.
+    pub(crate) async fn send_without_body(
+        &self,
+        method: Method,
+        url: &str,
+        token: &str,
+    ) -> Result<(), GoogleApiError> {
+        // Google can answer 411 Length Required to a PUT without Content-Length,
+        // and the HTTP client leaves it out when there is no body.
+        let put = method == Method::PUT;
+        let request = self.request(method, url, token);
+        let request = if put {
+            request.header(CONTENT_LENGTH, 0)
         } else {
-            value
+            request
         };
-
-        serde_json::from_str(&value).map_err(|_| GoogleApiError::JsonParse(value))
+        fetch(request).await?;
+        Ok(())
     }
 
-    pub async fn delete<T, U>(token: &str, url: &str, params: U) -> Result<T, GoogleApiError>
-    where
-        T: for<'de> serde::Deserialize<'de>,
-        U: serde::Serialize + std::fmt::Debug,
-    {
-        let response = reqwest::Client::new()
-            .delete(url)
-            .header("Authorization", format!("Bearer {}", token))
-            .json(&json!(params))
-            .send()
-            .await
-            .map_err(|e| GoogleApiError::Connection(e.to_string()))?;
-
-        let status = response.status().as_u16();
-        let value = response
-            .text()
-            .await
-            .map_err(|e| GoogleApiError::Connection(e.to_string()))?;
-
-        if !(200..300).contains(&status) {
-            return Err(GoogleApiError::Api {
-                status,
-                message: value,
-            });
+    fn request(&self, method: Method, url: &str, token: &str) -> RequestBuilder {
+        let request = self
+            .client
+            .request(method, url)
+            .header(ACCEPT, "application/json")
+            .bearer_auth(token);
+        match self.timeout {
+            Some(timeout) => request.timeout(timeout),
+            None => request,
         }
-
-        let value = if value.is_empty() {
-            "{}".to_string()
-        } else {
-            value
-        };
-
-        serde_json::from_str(&value).map_err(|_| GoogleApiError::JsonParse(value))
     }
+}
+
+/// Sends the request and returns the body of a 2xx response.
+async fn fetch(request: RequestBuilder) -> Result<String, GoogleApiError> {
+    let response = request
+        .send()
+        .await
+        .map_err(|e| GoogleApiError::Connection(e.to_string()))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|e| GoogleApiError::Connection(e.to_string()))?;
+    if !status.is_success() {
+        return Err(GoogleApiError::Api {
+            status: status.as_u16(),
+            message: text,
+        });
+    }
+    Ok(text)
+}
+
+fn parse<T: DeserializeOwned>(text: String) -> Result<T, GoogleApiError> {
+    serde_json::from_str(&text).map_err(|_| GoogleApiError::JsonParse(text))
 }

@@ -18,14 +18,17 @@ async fn test_token() -> AccessToken {
 }
 
 #[tokio::test]
+#[ignore = "calls the real Google API and submits/deletes a sitemap: needs a service account key in ./test.json, TEST_SITE_URL and TEST_SITEMAP_URL"]
 async fn test_sitemaps() {
     let test_site =
         std::env::var("TEST_SITE_URL").expect("TEST_SITE_URL environment variable is required");
     let test_sitemap = std::env::var("TEST_SITEMAP_URL")
         .expect("TEST_SITEMAP_URL environment variable is required");
     let token = test_token().await;
+    let api = SearchConsoleApi::new();
     println!("{:?}", token);
-    let res = SearchConsoleApi::sitemaps()
+    let res = api
+        .sitemaps()
         .submit(
             token.token().expect("access token"),
             &test_site,
@@ -34,7 +37,8 @@ async fn test_sitemaps() {
         .await;
     assert!(res.is_ok(), "{:?}", res.err().unwrap().to_string());
 
-    let res = SearchConsoleApi::sitemaps()
+    let res = api
+        .sitemaps()
         .list(token.token().expect("access token"), &test_site)
         .await;
     assert!(res.is_ok(), "{:?}", res.err());
@@ -44,7 +48,8 @@ async fn test_sitemaps() {
 
     for row in sitemap.sitemap {
         let path = row.path.unwrap_or_default();
-        let res = SearchConsoleApi::sitemaps()
+        let res = api
+            .sitemaps()
             .get(
                 token.token().expect("access token"),
                 &test_site,
@@ -54,7 +59,8 @@ async fn test_sitemaps() {
         assert!(res.is_ok(), "{:?}", res.err());
         println!("{:?}", res.unwrap())
     }
-    let res = SearchConsoleApi::sitemaps()
+    let res = api
+        .sitemaps()
         .delete(
             token.token().expect("access token"),
             &test_site,
