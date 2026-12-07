@@ -130,6 +130,37 @@ async fn get_token() -> String {
 }
 ```
 
+### Long-running jobs (token lifetime)
+
+Google's access tokens expire after about an hour. Build the authenticator once and call
+`auth.token()` before each batch of requests: yup-oauth2 keeps the token in memory and fetches
+a new one when it is within a minute of expiring.
+
+```rust
+use google_search_console_api::SearchConsoleApi;
+use std::time::Duration;
+use yup_oauth2::{read_service_account_key, ServiceAccountAuthenticator};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let secret = read_service_account_key("service-account.json").await?;
+    let auth = ServiceAccountAuthenticator::builder(secret).build().await?;
+    let scopes = &["https://www.googleapis.com/auth/webmasters.readonly"];
+    let api = SearchConsoleApi::new();
+
+    loop {
+        // The cached token, or a new one if it is about to expire.
+        let token = auth.token(scopes).await?;
+        let token = token.token().ok_or("no access token")?;
+
+        let sites = api.sites().list(token).await?;
+        println!("{sites:?}");
+
+        tokio::time::sleep(Duration::from_secs(1800)).await;
+    }
+}
+```
+
 ## Quick start: Search Analytics
 
 Query search performance data grouped by query and page:
