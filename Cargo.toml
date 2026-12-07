@@ -13,10 +13,9 @@ keywords = ["google", "search-console", "seo", "webmasters", "api-client"]
 categories = ["api-bindings", "web-programming::http-client", "asynchronous"]
 
 readme = "README.md"
-homepage = "https://github.com/uiuifree/rust-google-search-console-api"
 repository = "https://github.com/uiuifree/rust-google-search-console-api"
 documentation = "https://docs.rs/google-search-console-api"
-exclude = ["test.json", "*.csv", ".idea/", "tests/"]
+exclude = ["test.json", "*.csv", ".idea/", "tests/", ".github/"]
 
 [package.metadata.docs.rs]
 all-features = true

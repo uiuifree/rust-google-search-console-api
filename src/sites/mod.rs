@@ -3,7 +3,7 @@
 use serde_derive::{Deserialize, Serialize};
 
 /// Response from the Sites get API.
-#[derive(Default, Debug, Serialize, Deserialize)]
+#[derive(Default, Debug, Serialize, Deserialize, Clone)]
 pub struct ResponseSiteApi {
     /// The URL of the site.
     #[serde(rename = "siteUrl")]
@@ -14,7 +14,7 @@ pub struct ResponseSiteApi {
 }
 
 /// Response from the Sites list API.
-#[derive(Default, Debug, Serialize, Deserialize)]
+#[derive(Default, Debug, Serialize, Deserialize, Clone)]
 pub struct ResponseSiteListApi {
     /// List of sites the user has access to.
     #[serde(rename = "siteEntry", default)]

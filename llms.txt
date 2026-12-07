@@ -5,29 +5,41 @@
 
 ## How to use
 
-- Add `google-search-console-api = "0.3"` and `tokio = { version = "1", features = ["full"] }`.
-- Entry point is the unit struct `SearchConsoleApi`. Each method returns an endpoint client:
-  `search_analytics()`, `sitemaps()`, `sites()`, `url_inspection()`, `mobile_friendly_test()`.
-- All methods are `async` and take an OAuth2 access token as `&str` (Mobile-Friendly Test takes an API key instead).
+- Add `google-search-console-api = "0.4"` and `tokio = { version = "1", features = ["full"] }`.
+- Create the client once: `let api = SearchConsoleApi::new();` (reuses one `reqwest::Client`, 120 s timeout).
+  `.with_client(reqwest::Client)` uses your own client (no default timeout then); `.with_base_url(url)`
+  (Search Analytics / Sitemaps / Sites, default `https://www.googleapis.com/webmasters/v3`) and
+  `.with_v1_base_url(url)` (URL Inspection, default `https://searchconsole.googleapis.com/v1`)
+  point it at a mock server. `reqwest` is re-exported as `google_search_console_api::reqwest`.
+- Each method on `&api` returns an endpoint client:
+  `api.search_analytics()`, `api.sitemaps()`, `api.sites()`, `api.url_inspection()`.
+  Example: `api.search_analytics().query(token, site_url, &request).await?`.
+- All methods are `async` and take an OAuth2 access token as `&str`.
   The crate does not perform OAuth itself; obtain a token with e.g. `yup-oauth2` and scope
   `https://www.googleapis.com/auth/webmasters.readonly` (or `.../webmasters` for write operations).
 - Site URL is the property string exactly as in Search Console: `https://example.com/` or `sc-domain:example.com`.
-- Every call returns `Result<T, GoogleApiError>`; variants: `Connection(String)`, `JsonParse(String)`,
-  `Api { status: u16, message: String }`, `Auth(String)`.
+- Every call returns `Result<T, GoogleApiError>`; variants: `Connection(String)` (network, timeout),
+  `JsonParse(String)`, `Api { status: u16, message: String }` (non-2xx; `message` is the response body).
 
 ## Key types
 
 - `search_analytics::query::SearchAnalyticsQueryRequest::builder(start_date, end_date)` with
   `.dimensions(Vec<types::Dimension>)`, `.search_type(SearchType)`, `.dimension_filter_groups(..)`,
   `.aggregation_type(..)`, `.row_limit(usize)`, `.start_row(usize)`, `.data_state(DataState)`, `.build()`.
-- `types::Dimension`: `Country | Device | Page | Query | SearchAppearance | Date`.
-- `SearchAnalyticsQueryResponse { rows: Option<Vec<SearchAnalyticsQueryResponseRow>>, .. }`,
-  row fields: `keys, clicks, impressions, ctr, position`.
+- `types::Dimension`: `Country | Device | Page | Query | SearchAppearance | BrandedClassification | Date | Hour`.
+- `DataState`: `Final` (default) | `All` | `HourlyAll`.
+- `SearchAnalyticsQueryResponse { rows: Option<Vec<SearchAnalyticsQueryResponseRow>>, response_aggregation_type, metadata }`,
+  row fields: `keys: Option<Vec<String>>`, `clicks, impressions, ctr, position: Option<f64>`;
+  `metadata: Option<SearchAnalyticsMetadata { first_incomplete_date, first_incomplete_hour }>`.
+- `api.search_analytics().query_raw(token, site_url, &request)` returns Google's JSON as `serde_json::Value`
+  (keeps fields the crate has no type for); `query` reads that value into the typed response.
 - `url_inspection::RequestUrlInspection { inspection_url, site_url, language_code }` → `ResponseInspectionResult`.
-- `mobile_friendly_test::RequestMobileFriendlyTest::new(url).with_screenshot()`.
+- `sites().add` / `delete` and `sitemaps().submit` / `delete` return `()`; `sitemaps().get` returns `types::Sitemap`.
 
 ## Files
 
 - README.md: full examples for every endpoint, authentication, error handling, FAQ.
-- src/lib.rs: endpoint clients and crate-level docs.
-- src/search_analytics/query.rs, src/types.rs, src/url_inspection/mod.rs, src/sitemaps/mod.rs, src/sites/mod.rs, src/mobile_friendly_test/mod.rs: request/response types.
+- src/lib.rs: `SearchConsoleApi`, endpoint clients and crate-level docs.
+- src/http/mod.rs: request sending (GET/PUT/DELETE without a body, POST with JSON).
+- tests/mock.rs: tests against a local mock server.
+- src/search_analytics/query.rs, src/types.rs, src/url_inspection/mod.rs, src/sitemaps/mod.rs, src/sites/mod.rs: request/response types.

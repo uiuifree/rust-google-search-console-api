@@ -4,25 +4,46 @@ use serde::{Deserialize, Serialize};
 
 /// Filter group for dimension filters.
 ///
-/// <https://developers.google.com/webmaster-tools/v1/searchanalytics/query#response>
+/// A row must match every filter of the group.
+///
+/// <https://developers.google.com/webmaster-tools/v1/searchanalytics/query#request-body>
 #[derive(Default, Debug, Serialize, Deserialize, Clone)]
 pub struct DimensionFilterGroup {
-    /// How the filters are combined. Default is "and".
-    #[serde(rename = "groupType")]
+    /// How the filters are combined. Only "and" is supported.
+    #[serde(rename = "groupType", skip_serializing_if = "Option::is_none")]
     pub group_type: Option<String>,
-    /// List of filters in this group.
+    /// Filters that test one value each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<DimensionFilterGroupFilter>,
+    /// Filters that match one dimension against several values. A dimension
+    /// cannot be in both `filters` and `filter_lists` of one request.
+    #[serde(rename = "filterLists", default, skip_serializing_if = "Vec::is_empty")]
+    pub filter_lists: Vec<DimensionFilterList>,
 }
 
 /// Individual filter within a dimension filter group.
 #[derive(Default, Debug, Serialize, Deserialize, Clone)]
 pub struct DimensionFilterGroupFilter {
-    /// The dimension to filter on.
+    /// The dimension to filter on ("country", "device", "page", "query",
+    /// "searchAppearance" or "brandedClassification").
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dimension: Option<String>,
-    /// The operator for the filter (e.g., "equals", "contains", "notContains").
+    /// The operator for the filter ("equals" (default), "notEquals", "contains",
+    /// "notContains", "includingRegex" or "excludingRegex").
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub operator: Option<String>,
     /// The value to filter by.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expression: Option<String>,
+}
+
+/// Filter that matches one dimension against several values exactly.
+#[derive(Default, Debug, Serialize, Deserialize, Clone)]
+pub struct DimensionFilterList {
+    /// The dimension to filter on ("country" or "device").
+    pub dimension: String,
+    /// Values to match.
+    pub expressions: Vec<String>,
 }
 
 /// Dimension for grouping search analytics data.
@@ -49,8 +70,12 @@ pub enum Dimension {
     Query,
     /// Group by search appearance (e.g., rich results, AMP).
     SearchAppearance,
+    /// Group by whether the query is branded (BRANDED, NON_BRANDED).
+    BrandedClassification,
     /// Group by date.
     Date,
+    /// Group by hour. Use with `dataState` `hourly_all`.
+    Hour,
 }
 
 #[doc(hidden)]
@@ -60,7 +85,7 @@ pub type DIMENSION = Dimension;
 /// Sitemap information.
 ///
 /// <https://developers.google.com/webmaster-tools/v1/sitemaps#resource>
-#[derive(Default, Debug, Serialize, Deserialize)]
+#[derive(Default, Debug, Serialize, Deserialize, Clone)]
 pub struct Sitemap {
     /// The URL of the sitemap.
     pub path: Option<String>,
@@ -88,7 +113,7 @@ pub struct Sitemap {
 }
 
 /// Content information within a sitemap.
-#[derive(Default, Debug, Serialize, Deserialize)]
+#[derive(Default, Debug, Serialize, Deserialize, Clone)]
 pub struct SitemapContent {
     /// The type of content (e.g., "web", "image", "video", "news").
     #[serde(rename = "type")]
@@ -113,10 +138,7 @@ mod tests {
             serde_json::to_string(&Dimension::Device).unwrap(),
             "\"device\""
         );
-        assert_eq!(
-            serde_json::to_string(&Dimension::Page).unwrap(),
-            "\"page\""
-        );
+        assert_eq!(serde_json::to_string(&Dimension::Page).unwrap(), "\"page\"");
         assert_eq!(
             serde_json::to_string(&Dimension::Query).unwrap(),
             "\"query\""
@@ -126,9 +148,11 @@ mod tests {
             "\"searchAppearance\""
         );
         assert_eq!(
-            serde_json::to_string(&Dimension::Date).unwrap(),
-            "\"date\""
+            serde_json::to_string(&Dimension::BrandedClassification).unwrap(),
+            "\"brandedClassification\""
         );
+        assert_eq!(serde_json::to_string(&Dimension::Date).unwrap(), "\"date\"");
+        assert_eq!(serde_json::to_string(&Dimension::Hour).unwrap(), "\"hour\"");
     }
 
     #[test]
@@ -190,12 +214,38 @@ mod tests {
         let group = DimensionFilterGroup {
             group_type: Some("and".to_string()),
             filters: vec![filter],
+            filter_lists: vec![DimensionFilterList {
+                dimension: "country".to_string(),
+                expressions: vec!["jpn".to_string(), "usa".to_string()],
+            }],
         };
 
-        let json = serde_json::to_string(&group).unwrap();
-        assert!(json.contains("\"groupType\":\"and\""));
-        assert!(json.contains("\"dimension\":\"query\""));
-        assert!(json.contains("\"operator\":\"contains\""));
-        assert!(json.contains("\"expression\":\"test\""));
+        assert_eq!(
+            serde_json::to_value(&group).unwrap(),
+            serde_json::json!({
+                "groupType": "and",
+                "filters": [{"dimension": "query", "operator": "contains", "expression": "test"}],
+                "filterLists": [{"dimension": "country", "expressions": ["jpn", "usa"]}]
+            })
+        );
+    }
+
+    #[test]
+    fn test_dimension_filter_group_skips_unset_fields() {
+        let group = DimensionFilterGroup {
+            filters: vec![DimensionFilterGroupFilter {
+                expression: Some("x".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            serde_json::to_value(&group).unwrap(),
+            serde_json::json!({"filters": [{"expression": "x"}]})
+        );
+        let parsed: DimensionFilterGroup = serde_json::from_str("{}").unwrap();
+        assert!(parsed.filters.is_empty());
+        assert!(parsed.filter_lists.is_empty());
     }
 }

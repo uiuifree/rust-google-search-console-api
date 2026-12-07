@@ -14,11 +14,10 @@
 //! | Sitemaps: list / get / submit / delete | [`SearchConsoleApi::sitemaps`] |
 //! | Sites (properties): list / get / add / delete | [`SearchConsoleApi::sites`] |
 //! | URL Inspection: index status, AMP, mobile usability, rich results | [`SearchConsoleApi::url_inspection`] |
-//! | Mobile-Friendly Test (API key) | [`SearchConsoleApi::mobile_friendly_test`] |
 //!
 //! ## Authentication
 //!
-//! Every method except the Mobile-Friendly Test takes an OAuth2 access token as a plain `&str`.
+//! Every method takes an OAuth2 access token as a plain `&str`.
 //! The crate does not implement an OAuth flow; obtain a token with a crate such as `yup-oauth2`
 //! using the scope `https://www.googleapis.com/auth/webmasters.readonly` (read) or
 //! `https://www.googleapis.com/auth/webmasters` (read and write).
@@ -35,6 +34,7 @@
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), google_search_console_api::GoogleApiError> {
+//!     let api = SearchConsoleApi::new();
 //!     let token = "your_oauth_token";
 //!     let site_url = "https://example.com/";
 //!
@@ -43,9 +43,7 @@
 //!         .row_limit(100)
 //!         .build();
 //!
-//!     let response = SearchConsoleApi::search_analytics()
-//!         .query(token, site_url, request)
-//!         .await?;
+//!     let response = api.search_analytics().query(token, site_url, &request).await?;
 //!
 //!     for row in response.rows.unwrap_or_default() {
 //!         println!("{:?} clicks={:?} impressions={:?}", row.keys, row.clicks, row.impressions);
@@ -54,84 +52,150 @@
 //! }
 //! ```
 //!
+//! To keep every field Google returns, including ones this crate has no type for, use
+//! [`SearchAnalyticsApi::query_raw`], which returns the response as a [`serde_json::Value`].
+//!
 //! ## Errors
 //!
-//! All methods return `Result<T, `[`GoogleApiError`]`>`. Network failures, invalid JSON,
-//! non-2xx responses (with the HTTP status and body) and authentication problems are each a
-//! separate variant, and the type implements [`std::error::Error`].
+//! All methods return `Result<T, `[`GoogleApiError`]`>`. Network failures, invalid JSON and
+//! non-2xx responses (with the HTTP status and body) are each a separate variant, and the type
+//! implements [`std::error::Error`].
 
 mod error;
 mod http;
 
-pub mod mobile_friendly_test;
 pub mod search_analytics;
 pub mod sitemaps;
 pub mod sites;
 pub mod types;
 pub mod url_inspection;
 
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+/// Re-export of `reqwest`, for building a client to pass to
+/// [`SearchConsoleApi::with_client`] without adding the dependency yourself.
+pub use reqwest;
+
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::Value;
+use std::time::Duration;
 use urlencoding::encode;
 
 pub use error::*;
 
-use crate::http::HttpClient;
-use crate::mobile_friendly_test::{RequestMobileFriendlyTest, ResponseMobileFriendlyTest};
 use crate::search_analytics::query::{SearchAnalyticsQueryRequest, SearchAnalyticsQueryResponse};
 use crate::sitemaps::ResponseSitemapApiList;
 use crate::sites::{ResponseSiteApi, ResponseSiteListApi};
+use crate::types::Sitemap;
 use crate::url_inspection::{RequestUrlInspection, ResponseInspectionResult};
 
-/// Main entry point for the Google Search Console API.
+const DEFAULT_BASE_URL: &str = "https://www.googleapis.com/webmasters/v3";
+const DEFAULT_V1_BASE_URL: &str = "https://searchconsole.googleapis.com/v1";
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Client for the Google Search Console API.
 ///
-/// Provides access to all API endpoints through method chaining.
+/// Holds one HTTP client that every call reuses, so create it once and share it
+/// (it is cheap to clone). Tokens are not stored; pass one to each call.
+///
+/// Search Analytics, Sitemaps and Sites are served from the Webmasters API v3
+/// (`https://www.googleapis.com/webmasters/v3`); URL Inspection from the
+/// Search Console API v1 (`https://searchconsole.googleapis.com/v1`).
 ///
 /// # Example
 ///
 /// ```rust,no_run
 /// use google_search_console_api::SearchConsoleApi;
 ///
-/// # async fn example() {
-/// let sites = SearchConsoleApi::sites().list("token").await;
+/// # async fn example() -> Result<(), google_search_console_api::GoogleApiError> {
+/// let api = SearchConsoleApi::new();
+/// let sites = api.sites().list("token").await?;
+/// # Ok(())
 /// # }
 /// ```
-pub struct SearchConsoleApi;
+#[derive(Debug, Clone)]
+pub struct SearchConsoleApi {
+    base_url: String,
+    v1_base_url: String,
+    client: reqwest::Client,
+    timeout: Option<Duration>,
+}
+
+impl Default for SearchConsoleApi {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl SearchConsoleApi {
+    /// Client for Google's endpoints. Requests time out after 120 seconds
+    /// (a 25,000-row Search Analytics page can take a while).
+    pub fn new() -> Self {
+        SearchConsoleApi {
+            base_url: DEFAULT_BASE_URL.to_string(),
+            v1_base_url: DEFAULT_V1_BASE_URL.to_string(),
+            client: reqwest::Client::new(),
+            timeout: Some(DEFAULT_TIMEOUT),
+        }
+    }
+
+    /// Uses the given HTTP client, for example one with a proxy. The 120 second
+    /// default no longer applies, so set a timeout on the client if you want one.
+    pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
+        self.timeout = None;
+        self
+    }
+
+    /// Changes the base URL of Search Analytics, Sitemaps and Sites
+    /// (default `https://www.googleapis.com/webmasters/v3`).
+    /// Mainly for tests against a mock server.
+    pub fn with_base_url<T: Into<String>>(mut self, base_url: T) -> Self {
+        self.base_url = base_url.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Changes the base URL of URL Inspection
+    /// (default `https://searchconsole.googleapis.com/v1`).
+    /// Mainly for tests against a mock server.
+    pub fn with_v1_base_url<T: Into<String>>(mut self, base_url: T) -> Self {
+        self.v1_base_url = base_url.into().trim_end_matches('/').to_string();
+        self
+    }
+
     /// Access the Search Analytics API.
     ///
     /// Query search performance data including clicks, impressions, CTR, and position.
-    pub fn search_analytics() -> SearchAnalyticsApi {
-        SearchAnalyticsApi
+    pub fn search_analytics(&self) -> SearchAnalyticsApi<'_> {
+        SearchAnalyticsApi { api: self }
     }
 
     /// Access the Sitemaps API.
     ///
     /// List, submit, and delete sitemaps for your sites.
-    pub fn sitemaps() -> SitemapsApi {
-        SitemapsApi
+    pub fn sitemaps(&self) -> SitemapsApi<'_> {
+        SitemapsApi { api: self }
     }
 
     /// Access the Sites API.
     ///
     /// Add, remove, and list sites in your Search Console account.
-    pub fn sites() -> SitesApi {
-        SitesApi
+    pub fn sites(&self) -> SitesApi<'_> {
+        SitesApi { api: self }
     }
 
     /// Access the URL Inspection API.
     ///
     /// Inspect URLs for indexing status, crawl info, and more.
-    pub fn url_inspection() -> UrlInspectionApi {
-        UrlInspectionApi
+    pub fn url_inspection(&self) -> UrlInspectionApi<'_> {
+        UrlInspectionApi { api: self }
     }
 
-    /// Access the Mobile Friendly Test API.
-    ///
-    /// Test whether a page is mobile-friendly.
-    pub fn mobile_friendly_test() -> MobileFriendlyTestApi {
-        MobileFriendlyTestApi
+    fn site_url(&self, site_url: &str) -> String {
+        format!("{}/sites/{}", self.base_url, encode(site_url))
+    }
+
+    fn sitemap_url(&self, site_url: &str, feed: &str) -> String {
+        format!("{}/sitemaps/{}", self.site_url(site_url), encode(feed))
     }
 }
 
@@ -142,16 +206,20 @@ impl SearchConsoleApi {
 /// # API Reference
 ///
 /// <https://developers.google.com/webmaster-tools/v1/searchanalytics>
-#[derive(Default)]
-pub struct SearchAnalyticsApi;
+#[derive(Debug, Clone, Copy)]
+pub struct SearchAnalyticsApi<'a> {
+    api: &'a SearchConsoleApi,
+}
 
-impl SearchAnalyticsApi {
-    /// Query search analytics data.
+impl SearchAnalyticsApi<'_> {
+    /// Query search analytics data (`POST sites/{siteUrl}/searchAnalytics/query`).
+    ///
+    /// Reads the response of [`query_raw`](Self::query_raw) into typed structs.
     ///
     /// # Arguments
     ///
     /// * `token` - OAuth2 access token
-    /// * `url` - Site URL (e.g., `https://example.com/`)
+    /// * `site_url` - Site URL (e.g., `https://example.com/` or `sc-domain:example.com`)
     /// * `request` - Query parameters
     ///
     /// # Example
@@ -160,36 +228,60 @@ impl SearchAnalyticsApi {
     /// use google_search_console_api::SearchConsoleApi;
     /// use google_search_console_api::search_analytics::query::SearchAnalyticsQueryRequest;
     ///
-    /// # async fn example() {
+    /// # async fn example() -> Result<(), google_search_console_api::GoogleApiError> {
+    /// let api = SearchConsoleApi::new();
     /// let request = SearchAnalyticsQueryRequest::builder("2024-01-01", "2024-01-31")
     ///     .row_limit(100)
     ///     .build();
     ///
-    /// let response = SearchConsoleApi::search_analytics()
-    ///     .query("token", "https://example.com/", request)
-    ///     .await;
+    /// let response = api
+    ///     .search_analytics()
+    ///     .query("token", "https://example.com/", &request)
+    ///     .await?;
+    /// # Ok(())
     /// # }
     /// ```
     pub async fn query(
         &self,
         token: &str,
-        url: &str,
-        request: SearchAnalyticsQueryRequest,
+        site_url: &str,
+        request: &SearchAnalyticsQueryRequest,
     ) -> Result<SearchAnalyticsQueryResponse, GoogleApiError> {
-        HttpClient::post(
-            token,
-            &format!(
-                "https://www.googleapis.com/webmasters/v3/sites/{}/searchAnalytics/query",
-                encode(url)
-            ),
-            request,
-        )
-        .await
+        let value = self.query_raw(token, site_url, request).await?;
+        SearchAnalyticsQueryResponse::deserialize(&value)
+            .map_err(|_| GoogleApiError::JsonParse(value.to_string()))
+    }
+
+    /// Same as [`query`](Self::query) but returns Google's JSON as is, including
+    /// fields this crate has no type for.
+    ///
+    /// # Example
+    ///
+    /// ```rust,no_run
+    /// use google_search_console_api::SearchConsoleApi;
+    /// use google_search_console_api::search_analytics::query::SearchAnalyticsQueryRequest;
+    ///
+    /// # async fn example() -> Result<(), google_search_console_api::GoogleApiError> {
+    /// let api = SearchConsoleApi::new();
+    /// let request = SearchAnalyticsQueryRequest::builder("2024-01-01", "2024-01-31").build();
+    /// let value = api
+    ///     .search_analytics()
+    ///     .query_raw("token", "https://example.com/", &request)
+    ///     .await?;
+    /// println!("{}", value["rows"]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn query_raw(
+        &self,
+        token: &str,
+        site_url: &str,
+        request: &SearchAnalyticsQueryRequest,
+    ) -> Result<Value, GoogleApiError> {
+        let url = format!("{}/searchAnalytics/query", self.api.site_url(site_url));
+        self.api.post(&url, token, request).await
     }
 }
-
-#[derive(Default, Debug, Serialize, Deserialize, Clone)]
-pub(crate) struct DummyRequest {}
 
 /// Sitemaps API client.
 ///
@@ -198,11 +290,15 @@ pub(crate) struct DummyRequest {}
 /// # API Reference
 ///
 /// <https://developers.google.com/webmaster-tools/v1/sitemaps>
-#[derive(Default)]
-pub struct SitemapsApi;
+#[derive(Debug, Clone, Copy)]
+pub struct SitemapsApi<'a> {
+    api: &'a SearchConsoleApi,
+}
 
-impl SitemapsApi {
-    /// Delete a sitemap.
+impl SitemapsApi<'_> {
+    /// Delete a sitemap (`DELETE sites/{siteUrl}/sitemaps/{feedpath}`).
+    ///
+    /// Google answers with an empty body.
     ///
     /// # Arguments
     ///
@@ -214,20 +310,14 @@ impl SitemapsApi {
         token: &str,
         site_url: &str,
         feed_path: &str,
-    ) -> Result<Value, GoogleApiError> {
-        HttpClient::delete(
-            token,
-            &format!(
-                "https://www.googleapis.com/webmasters/v3/sites/{}/sitemaps/{}",
-                encode(site_url),
-                encode(feed_path)
-            ),
-            json!({}),
-        )
-        .await
+    ) -> Result<(), GoogleApiError> {
+        let url = self.api.sitemap_url(site_url, feed_path);
+        self.api
+            .send_without_body(Method::DELETE, &url, token)
+            .await
     }
 
-    /// Get information about a specific sitemap.
+    /// Get information about a specific sitemap (`GET sites/{siteUrl}/sitemaps/{feedpath}`).
     ///
     /// # Arguments
     ///
@@ -239,20 +329,12 @@ impl SitemapsApi {
         token: &str,
         site_url: &str,
         feed: &str,
-    ) -> Result<Value, GoogleApiError> {
-        HttpClient::get(
-            token,
-            &format!(
-                "https://www.googleapis.com/webmasters/v3/sites/{}/sitemaps/{}",
-                encode(site_url),
-                encode(feed)
-            ),
-            json!({}),
-        )
-        .await
+    ) -> Result<Sitemap, GoogleApiError> {
+        let url = self.api.sitemap_url(site_url, feed);
+        self.api.get(&url, token).await
     }
 
-    /// List all sitemaps for a site.
+    /// List all sitemaps for a site (`GET sites/{siteUrl}/sitemaps`).
     ///
     /// # Arguments
     ///
@@ -263,43 +345,14 @@ impl SitemapsApi {
         token: &str,
         site_url: &str,
     ) -> Result<ResponseSitemapApiList, GoogleApiError> {
-        HttpClient::get(
-            token,
-            &format!(
-                "https://www.googleapis.com/webmasters/v3/sites/{}/sitemaps",
-                encode(site_url)
-            ),
-            DummyRequest::default(),
-        )
-        .await
+        let url = format!("{}/sitemaps", self.api.site_url(site_url));
+        self.api.get(&url, token).await
     }
 
-    /// Resubmit a sitemap.
+    /// Submit a sitemap, or resubmit one already submitted
+    /// (`PUT sites/{siteUrl}/sitemaps/{feedpath}`).
     ///
-    /// # Arguments
-    ///
-    /// * `token` - OAuth2 access token
-    /// * `site_url` - Site URL
-    /// * `feed` - Full URL of the sitemap
-    pub async fn put(
-        &self,
-        token: &str,
-        site_url: &str,
-        feed: &str,
-    ) -> Result<Value, GoogleApiError> {
-        HttpClient::post(
-            token,
-            &format!(
-                "https://www.googleapis.com/webmasters/v3/sites/{}/sitemaps/{}",
-                encode(site_url),
-                encode(feed)
-            ),
-            json!({}),
-        )
-        .await
-    }
-
-    /// Submit a new sitemap.
+    /// Google answers with an empty body.
     ///
     /// # Arguments
     ///
@@ -311,17 +364,9 @@ impl SitemapsApi {
         token: &str,
         site_url: &str,
         feed: &str,
-    ) -> Result<Value, GoogleApiError> {
-        HttpClient::put(
-            token,
-            &format!(
-                "https://www.googleapis.com/webmasters/v3/sites/{}/sitemaps/{}",
-                encode(site_url),
-                encode(feed)
-            ),
-            json!({}),
-        )
-        .await
+    ) -> Result<(), GoogleApiError> {
+        let url = self.api.sitemap_url(site_url, feed);
+        self.api.send_without_body(Method::PUT, &url, token).await
     }
 }
 
@@ -332,47 +377,41 @@ impl SitemapsApi {
 /// # API Reference
 ///
 /// <https://developers.google.com/webmaster-tools/v1/sites>
-#[derive(Default)]
-pub struct SitesApi;
+#[derive(Debug, Clone, Copy)]
+pub struct SitesApi<'a> {
+    api: &'a SearchConsoleApi,
+}
 
-impl SitesApi {
-    /// Add a site to Search Console.
+impl SitesApi<'_> {
+    /// Add a site to Search Console (`PUT sites/{siteUrl}`).
+    ///
+    /// Google answers with an empty body.
     ///
     /// # Arguments
     ///
     /// * `token` - OAuth2 access token
     /// * `site_url` - URL of the site to add
-    pub async fn add(&self, token: &str, site_url: &str) -> Result<Value, GoogleApiError> {
-        HttpClient::put(
-            token,
-            &format!(
-                "https://www.googleapis.com/webmasters/v3/sites/{}",
-                encode(site_url)
-            ),
-            DummyRequest::default(),
-        )
-        .await
+    pub async fn add(&self, token: &str, site_url: &str) -> Result<(), GoogleApiError> {
+        let url = self.api.site_url(site_url);
+        self.api.send_without_body(Method::PUT, &url, token).await
     }
 
-    /// Remove a site from Search Console.
+    /// Remove a site from Search Console (`DELETE sites/{siteUrl}`).
+    ///
+    /// Google answers with an empty body.
     ///
     /// # Arguments
     ///
     /// * `token` - OAuth2 access token
     /// * `site_url` - URL of the site to remove
-    pub async fn delete(&self, token: &str, site_url: &str) -> Result<Value, GoogleApiError> {
-        HttpClient::delete(
-            token,
-            &format!(
-                "https://www.googleapis.com/webmasters/v3/sites/{}",
-                encode(site_url)
-            ),
-            DummyRequest::default(),
-        )
-        .await
+    pub async fn delete(&self, token: &str, site_url: &str) -> Result<(), GoogleApiError> {
+        let url = self.api.site_url(site_url);
+        self.api
+            .send_without_body(Method::DELETE, &url, token)
+            .await
     }
 
-    /// Get information about a specific site.
+    /// Get information about a specific site (`GET sites/{siteUrl}`).
     ///
     /// # Arguments
     ///
@@ -383,29 +422,18 @@ impl SitesApi {
         token: &str,
         site_url: &str,
     ) -> Result<ResponseSiteApi, GoogleApiError> {
-        HttpClient::get(
-            token,
-            &format!(
-                "https://www.googleapis.com/webmasters/v3/sites/{}",
-                encode(site_url)
-            ),
-            DummyRequest::default(),
-        )
-        .await
+        let url = self.api.site_url(site_url);
+        self.api.get(&url, token).await
     }
 
-    /// List all sites in your Search Console account.
+    /// List all sites in your Search Console account (`GET sites`).
     ///
     /// # Arguments
     ///
     /// * `token` - OAuth2 access token
     pub async fn list(&self, token: &str) -> Result<ResponseSiteListApi, GoogleApiError> {
-        HttpClient::get(
-            token,
-            "https://www.googleapis.com/webmasters/v3/sites",
-            DummyRequest::default(),
-        )
-        .await
+        let url = format!("{}/sites", self.api.base_url);
+        self.api.get(&url, token).await
     }
 }
 
@@ -416,11 +444,13 @@ impl SitesApi {
 /// # API Reference
 ///
 /// <https://developers.google.com/webmaster-tools/v1/urlInspection.index>
-#[derive(Default)]
-pub struct UrlInspectionApi;
+#[derive(Debug, Clone, Copy)]
+pub struct UrlInspectionApi<'a> {
+    api: &'a SearchConsoleApi,
+}
 
-impl UrlInspectionApi {
-    /// Inspect a URL.
+impl UrlInspectionApi<'_> {
+    /// Inspect a URL (`POST urlInspection/index:inspect`).
     ///
     /// Returns indexing status, crawl info, AMP status, mobile usability, and rich results.
     ///
@@ -433,47 +463,7 @@ impl UrlInspectionApi {
         token: &str,
         request: &RequestUrlInspection,
     ) -> Result<ResponseInspectionResult, GoogleApiError> {
-        HttpClient::post(
-            token,
-            "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
-            request,
-        )
-        .await
-    }
-}
-
-/// Mobile Friendly Test API client.
-///
-/// Test whether a page is mobile-friendly.
-///
-/// # API Reference
-///
-/// <https://developers.google.com/webmaster-tools/v1/urlTestingTools.mobileFriendlyTest>
-#[derive(Default)]
-pub struct MobileFriendlyTestApi;
-
-impl MobileFriendlyTestApi {
-    /// Run a mobile-friendly test.
-    ///
-    /// Note: This API uses an API key instead of OAuth2.
-    ///
-    /// # Arguments
-    ///
-    /// * `api_key` - Google API key
-    /// * `request` - Test request parameters
-    pub async fn run(
-        &self,
-        api_key: &str,
-        request: &RequestMobileFriendlyTest,
-    ) -> Result<ResponseMobileFriendlyTest, GoogleApiError> {
-        HttpClient::post(
-            "",
-            &format!(
-                "https://searchconsole.googleapis.com/v1/urlTestingTools/mobileFriendlyTest:run?key={}",
-                api_key
-            ),
-            request,
-        )
-        .await
+        let url = format!("{}/urlInspection/index:inspect", self.api.v1_base_url);
+        self.api.post(&url, token, request).await
     }
 }

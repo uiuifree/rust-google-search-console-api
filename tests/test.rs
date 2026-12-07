@@ -22,6 +22,7 @@ async fn test_token() -> AccessToken {
 }
 
 #[tokio::test]
+#[ignore = "calls the real Google API: needs a service account key in ./test.json and TEST_SITE_URL"]
 async fn test_run_realtime_report() {
     export("2025-01-01", "2025-01-30").await;
 }
@@ -30,11 +31,12 @@ async fn export(start_date: &str, end_date: &str) {
     let token = test_token().await;
     let site_url =
         std::env::var("TEST_SITE_URL").expect("TEST_SITE_URL environment variable is required");
-    let res = SearchConsoleApi::search_analytics()
+    let res = SearchConsoleApi::new()
+        .search_analytics()
         .query(
             token.token().expect("access token"),
             &site_url,
-            SearchAnalyticsQueryRequest {
+            &SearchAnalyticsQueryRequest {
                 start_date: start_date.to_string(),
                 end_date: end_date.to_string(),
                 dimensions: Some(vec![Dimension::Page]),

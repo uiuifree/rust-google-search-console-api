@@ -9,17 +9,17 @@ use std::fmt::{Debug, Display, Formatter};
 pub enum GoogleApiError {
     /// HTTP connection error (network issues, DNS resolution, etc.).
     Connection(String),
-    /// JSON parsing error (invalid response format).
+    /// The response body is not the expected JSON. Holds the body, or the
+    /// reason it could not be read into the expected type.
     JsonParse(String),
-    /// API error response with status code and message.
+    /// Google answered with a non-2xx status. A `401` means the token is invalid
+    /// or expired, a `403` that it has no access to the property.
     Api {
         /// HTTP status code.
         status: u16,
-        /// Error message from the API.
+        /// Response body (Google's JSON error).
         message: String,
     },
-    /// Authentication error (invalid or expired token).
-    Auth(String),
 }
 
 impl Display for GoogleApiError {
@@ -30,7 +30,6 @@ impl Display for GoogleApiError {
             GoogleApiError::Api { status, message } => {
                 write!(f, "API error ({}): {}", status, message)
             }
-            GoogleApiError::Auth(e) => write!(f, "Authentication error: {}", e),
         }
     }
 }
@@ -66,12 +65,6 @@ mod tests {
             message: "Forbidden".to_string(),
         };
         assert_eq!(format!("{}", error), "API error (403): Forbidden");
-    }
-
-    #[test]
-    fn test_auth_error_display() {
-        let error = GoogleApiError::Auth("token expired".to_string());
-        assert_eq!(format!("{}", error), "Authentication error: token expired");
     }
 
     #[test]

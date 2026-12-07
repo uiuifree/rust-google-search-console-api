@@ -22,6 +22,9 @@ pub enum SearchType {
     Discover,
     /// Google News app results.
     GoogleNews,
+    /// Search results from Google Lens, Circle to Search on Android, and image
+    /// uploads in Google Search.
+    WebMultimodal,
 }
 
 /// Aggregation type for grouping results.
@@ -35,21 +38,27 @@ pub enum AggregationType {
     Auto,
     /// Aggregate by page URL.
     ByPage,
-    /// Aggregate by property (site-level).
+    /// Aggregate by property (site-level). Not supported for `discover` or `googleNews`.
     ByProperty,
+    /// Aggregate by News Showcase panel. Needs a `NEWS_SHOWCASE` search appearance
+    /// filter and the `discover` or `googleNews` search type.
+    ByNewsShowcasePanel,
 }
 
 /// Data freshness state.
 ///
 /// Controls whether to include preliminary or only finalized data.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 pub enum DataState {
-    /// Include all available data, including preliminary data (default).
-    #[default]
+    /// Include all available data, including fresh data that may still change.
     All,
-    /// Only include finalized data.
+    /// Only include finalized data. Google uses this when `dataState` is omitted.
+    #[default]
     Final,
+    /// Like `All`, and also hourly data that may be partial. Use with
+    /// [`Dimension::Hour`].
+    HourlyAll,
 }
 
 /// Request parameters for the Search Analytics query API.
@@ -219,13 +228,36 @@ impl SearchAnalyticsQueryRequestBuilder {
 }
 
 /// Response from a Search Analytics query.
+///
+/// <https://developers.google.com/webmaster-tools/v1/searchanalytics/query#response-body>
 #[derive(Default, Debug, Serialize, Deserialize, Clone)]
 pub struct SearchAnalyticsQueryResponse {
     /// List of result rows.
     pub rows: Option<Vec<SearchAnalyticsQueryResponseRow>>,
-    /// The aggregation type used for the response.
+    /// The aggregation type used for the response (`auto`, `byPage`, `byProperty`
+    /// or `byNewsShowcasePanel`).
     #[serde(rename = "responseAggregationType")]
     pub response_aggregation_type: Option<String>,
+    /// Where the data is still incomplete. Returned only when `dataState` is
+    /// `all` or `hourly_all`.
+    pub metadata: Option<SearchAnalyticsMetadata>,
+}
+
+/// Where the data of a Search Analytics response is still incomplete.
+///
+/// Times are in the `America/Los_Angeles` time zone. Values from this point on
+/// may still change.
+#[derive(Default, Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct SearchAnalyticsMetadata {
+    /// First date (`YYYY-MM-DD`) whose data is incomplete. Returned when grouping
+    /// by date with `dataState` `all` and the range includes such dates.
+    #[serde(rename = "firstIncompleteDate", alias = "first_incomplete_date")]
+    pub first_incomplete_date: Option<String>,
+    /// First hour (ISO-8601 date-time with offset) whose data is incomplete.
+    /// Returned when grouping by hour with `dataState` `hourly_all` and the
+    /// range includes such hours.
+    #[serde(rename = "firstIncompleteHour", alias = "first_incomplete_hour")]
+    pub first_incomplete_hour: Option<String>,
 }
 
 /// A single row in the Search Analytics query response.
@@ -234,18 +266,19 @@ pub struct SearchAnalyticsQueryResponseRow {
     /// Values for the requested dimensions, in the order specified.
     pub keys: Option<Vec<String>>,
     /// Number of clicks.
-    pub clicks: Option<f32>,
+    pub clicks: Option<f64>,
     /// Number of impressions.
-    pub impressions: Option<f32>,
+    pub impressions: Option<f64>,
     /// Click-through rate (clicks / impressions).
-    pub ctr: Option<f32>,
+    pub ctr: Option<f64>,
     /// Average position in search results.
-    pub position: Option<f32>,
+    pub position: Option<f64>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::DimensionFilterList;
 
     #[test]
     fn test_builder_basic() {
@@ -323,6 +356,10 @@ mod tests {
             serde_json::to_string(&SearchType::GoogleNews).unwrap(),
             "\"googleNews\""
         );
+        assert_eq!(
+            serde_json::to_string(&SearchType::WebMultimodal).unwrap(),
+            "\"webMultimodal\""
+        );
     }
 
     #[test]
@@ -339,6 +376,10 @@ mod tests {
             serde_json::to_string(&AggregationType::ByProperty).unwrap(),
             "\"byProperty\""
         );
+        assert_eq!(
+            serde_json::to_string(&AggregationType::ByNewsShowcasePanel).unwrap(),
+            "\"byNewsShowcasePanel\""
+        );
     }
 
     #[test]
@@ -348,6 +389,11 @@ mod tests {
             serde_json::to_string(&DataState::Final).unwrap(),
             "\"final\""
         );
+        assert_eq!(
+            serde_json::to_string(&DataState::HourlyAll).unwrap(),
+            "\"hourly_all\""
+        );
+        assert_eq!(DataState::default(), DataState::Final);
     }
 
     #[test]
@@ -368,10 +414,43 @@ mod tests {
     fn test_request_skip_none_fields() {
         let request = SearchAnalyticsQueryRequest::builder("2024-01-01", "2024-01-31").build();
 
-        let json = serde_json::to_string(&request).unwrap();
-        assert!(!json.contains("dimensions"));
-        assert!(!json.contains("rowLimit"));
-        assert!(!json.contains("type"));
+        // Unset options, dataState included, are not sent at all
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::json!({"startDate": "2024-01-01", "endDate": "2024-01-31"})
+        );
+    }
+
+    #[test]
+    fn test_request_serialize_all_options() {
+        let request = SearchAnalyticsQueryRequest::builder("2024-01-01", "2024-01-02")
+            .dimensions(vec![Dimension::Hour, Dimension::BrandedClassification])
+            .search_type(SearchType::WebMultimodal)
+            .aggregation_type(AggregationType::ByNewsShowcasePanel)
+            .dimension_filter_groups(vec![DimensionFilterGroup {
+                filter_lists: vec![DimensionFilterList {
+                    dimension: "device".to_string(),
+                    expressions: vec!["MOBILE".to_string(), "TABLET".to_string()],
+                }],
+                ..Default::default()
+            }])
+            .data_state(DataState::HourlyAll)
+            .build();
+
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::json!({
+                "startDate": "2024-01-01",
+                "endDate": "2024-01-02",
+                "dimensions": ["hour", "brandedClassification"],
+                "type": "webMultimodal",
+                "aggregationType": "byNewsShowcasePanel",
+                "dimensionFilterGroups": [
+                    {"filterLists": [{"dimension": "device", "expressions": ["MOBILE", "TABLET"]}]}
+                ],
+                "dataState": "hourly_all"
+            })
+        );
     }
 
     #[test]
@@ -406,5 +485,45 @@ mod tests {
 
         let response: SearchAnalyticsQueryResponse = serde_json::from_str(json).unwrap();
         assert!(response.rows.is_none());
+        assert!(response.metadata.is_none());
+    }
+
+    #[test]
+    fn test_response_metadata_camel_case() {
+        let json = r#"{
+            "metadata": {
+                "firstIncompleteDate": "2024-01-30",
+                "firstIncompleteHour": "2024-01-30T10:00:00-08:00"
+            }
+        }"#;
+
+        let response: SearchAnalyticsQueryResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            response.metadata,
+            Some(SearchAnalyticsMetadata {
+                first_incomplete_date: Some("2024-01-30".to_string()),
+                first_incomplete_hour: Some("2024-01-30T10:00:00-08:00".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn test_response_metadata() {
+        let json = r#"{
+            "rows": [],
+            "metadata": {
+                "first_incomplete_date": "2024-01-30",
+                "first_incomplete_hour": "2024-01-30T10:00:00-08:00"
+            }
+        }"#;
+
+        let response: SearchAnalyticsQueryResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            response.metadata,
+            Some(SearchAnalyticsMetadata {
+                first_incomplete_date: Some("2024-01-30".to_string()),
+                first_incomplete_hour: Some("2024-01-30T10:00:00-08:00".to_string()),
+            })
+        );
     }
 }

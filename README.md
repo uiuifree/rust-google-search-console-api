@@ -14,20 +14,23 @@ or CSV, monitoring indexing status of URLs, automating sitemap submission after 
 
 - **Async / Tokio** — built on `reqwest` and `serde`, works with any Tokio-based application
 - **Typed request and response structs** for every endpoint, with a builder for Search Analytics queries
-- **Single error type** (`GoogleApiError`) covering network, authentication, API and JSON errors
+- **Raw JSON for Search Analytics** — `query_raw` returns Google's response as a `serde_json::Value`, so no field is lost
+- **One reusable client** — bring your own `reqwest::Client` (proxy, timeout) and point it at a mock server in tests
+- **Single error type** (`GoogleApiError`) covering network, API and JSON errors
 - **Bring your own token** — no OAuth flow is bundled; pass any valid OAuth2 access token
 
 ## Table of contents
 
 - [Supported endpoints](#supported-endpoints)
 - [Installation](#installation)
+- [The client](#the-client)
 - [Authentication](#authentication)
 - [Quick start: Search Analytics](#quick-start-search-analytics)
 - [Sitemaps](#sitemaps)
 - [Sites (properties)](#sites-properties)
 - [URL Inspection](#url-inspection)
-- [Mobile-Friendly Test](#mobile-friendly-test)
 - [Error handling](#error-handling)
+- [Upgrading from 0.3](#upgrading-from-03)
 - [FAQ](#faq)
 - [日本語での概要](#日本語での概要)
 - [License](#license)
@@ -36,20 +39,22 @@ or CSV, monitoring indexing status of URLs, automating sitemap submission after 
 
 | Feature | Google API endpoint | Rust entry point |
 | --- | --- | --- |
-| Search Analytics (clicks, impressions, CTR, position by query / page / country / device / date / search appearance) | `searchanalytics.query` | `SearchConsoleApi::search_analytics().query` |
-| Sitemaps: list, get, submit, resubmit, delete | `sitemaps.list` / `get` / `submit` / `delete` | `SearchConsoleApi::sitemaps()` |
-| Sites (properties): list, get, add, delete | `sites.list` / `get` / `add` / `delete` | `SearchConsoleApi::sites()` |
-| URL Inspection: index status, AMP, mobile usability, rich results | `urlInspection.index.inspect` | `SearchConsoleApi::url_inspection().inspect` |
-| Mobile-Friendly Test (API key, no OAuth) | `urlTestingTools.mobileFriendlyTest.run` | `SearchConsoleApi::mobile_friendly_test().run` |
+| Search Analytics (clicks, impressions, CTR, position by query / page / country / device / date / hour / search appearance) | `searchanalytics.query` | `api.search_analytics().query` / `query_raw` |
+| Sitemaps: list, get, submit (also resubmits), delete | `sitemaps.list` / `get` / `submit` / `delete` | `api.sitemaps()` |
+| Sites (properties): list, get, add, delete | `sites.list` / `get` / `add` / `delete` | `api.sites()` |
+| URL Inspection: index status, AMP, mobile usability, rich results | `urlInspection.index.inspect` | `api.url_inspection().inspect` |
 
-Search Analytics supports all query options of the API: dimensions, `searchType` (web, image, video, news,
-discover, googleNews), dimension filter groups, aggregation type, `rowLimit` / `startRow` paging and `dataState`.
+`api` is a [`SearchConsoleApi`](#the-client). Search Analytics supports all query options of the API:
+dimensions, `type` (web, image, video, news, discover, googleNews, webMultimodal), dimension filter groups
+(`filters` and `filterLists`), aggregation type, `rowLimit` / `startRow` paging and `dataState`
+(`final`, `all`, `hourly_all`). The response includes `metadata` (`first_incomplete_date` /
+`first_incomplete_hour`).
 
 ## Installation
 
 ```toml
 [dependencies]
-google-search-console-api = "0.3"
+google-search-console-api = "0.4"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -61,9 +66,36 @@ cargo add google-search-console-api
 
 Minimum supported Rust version: 1.88 (required by `reqwest` 0.13 and its dependencies). HTTP is handled by `reqwest` 0.13 (rustls by default).
 
+## The client
+
+`SearchConsoleApi` holds one HTTP client that every call reuses. Create it once and share it
+(it is cheap to clone). Tokens are not stored in it; pass one to each call.
+
+```rust
+use google_search_console_api::SearchConsoleApi;
+use std::time::Duration;
+
+// Google's endpoints, requests time out after 120 seconds
+// (a 25,000-row Search Analytics page can take a while)
+let api = SearchConsoleApi::new();
+
+// Your own reqwest client (proxy, timeout, ...). The 120 second default no longer applies.
+let client = google_search_console_api::reqwest::Client::builder()
+    .timeout(Duration::from_secs(60))
+    .build()?;
+let api = SearchConsoleApi::new().with_client(client);
+
+// Point it at a mock server in tests.
+// with_base_url: Search Analytics, Sitemaps, Sites (default https://www.googleapis.com/webmasters/v3)
+// with_v1_base_url: URL Inspection (default https://searchconsole.googleapis.com/v1)
+let api = SearchConsoleApi::new()
+    .with_base_url("http://127.0.0.1:8080/webmasters/v3")
+    .with_v1_base_url("http://127.0.0.1:8080/v1");
+```
+
 ## Authentication
 
-Every method except the Mobile-Friendly Test takes an **OAuth2 access token** as a plain `&str`.
+Every method takes an **OAuth2 access token** as a plain `&str`.
 The library does not implement an OAuth flow itself, so you can use a service account, an installed-app
 flow, or a token issued by your own infrastructure.
 
@@ -109,6 +141,7 @@ use google_search_console_api::SearchConsoleApi;
 
 #[tokio::main]
 async fn main() {
+    let api = SearchConsoleApi::new();
     let token = get_token().await;
     // Use the property exactly as shown in Search Console:
     // "https://example.com/" for a URL-prefix property, "sc-domain:example.com" for a domain property.
@@ -119,8 +152,9 @@ async fn main() {
         .row_limit(100)
         .build();
 
-    let response = SearchConsoleApi::search_analytics()
-        .query(&token, site_url, request)
+    let response = api
+        .search_analytics()
+        .query(&token, site_url, &request)
         .await
         .expect("failed to query search analytics");
 
@@ -131,6 +165,20 @@ async fn main() {
         );
     }
 }
+```
+
+`clicks`, `impressions`, `ctr` and `position` are `f64`, the type Google documents.
+
+To store Google's answer without losing anything (including fields this crate has no type for yet),
+use `query_raw`, which returns the response as a `serde_json::Value`:
+
+```rust
+let value = api
+    .search_analytics()
+    .query_raw(&token, site_url, &request)
+    .await
+    .expect("failed to query search analytics");
+println!("{}", value); // rows, responseAggregationType, metadata, ...
 ```
 
 Paging through more than 25,000 rows, filtering, and search type:
@@ -149,6 +197,7 @@ let request = SearchAnalyticsQueryRequest::builder("2024-01-01", "2024-01-31")
             operator: Some("contains".to_string()),
             expression: Some("/blog/".to_string()),
         }],
+        ..Default::default()
     }])
     .row_limit(25_000)
     .start_row(25_000) // second page
@@ -162,24 +211,26 @@ use google_search_console_api::SearchConsoleApi;
 
 #[tokio::main]
 async fn main() {
+    let api = SearchConsoleApi::new();
     let token = get_token().await;
     let site_url = "https://example.com/";
 
     // List all sitemaps
-    let sitemaps = SearchConsoleApi::sitemaps()
+    let sitemaps = api
+        .sitemaps()
         .list(&token, site_url)
         .await
         .expect("failed to list sitemaps");
     println!("{:?}", sitemaps);
 
     // Submit (or resubmit) a sitemap
-    SearchConsoleApi::sitemaps()
+    api.sitemaps()
         .submit(&token, site_url, "https://example.com/sitemap.xml")
         .await
         .expect("failed to submit sitemap");
 
     // Delete a sitemap
-    SearchConsoleApi::sitemaps()
+    api.sitemaps()
         .delete(&token, site_url, "https://example.com/old-sitemap.xml")
         .await
         .expect("failed to delete sitemap");
@@ -193,17 +244,16 @@ use google_search_console_api::SearchConsoleApi;
 
 #[tokio::main]
 async fn main() {
+    let api = SearchConsoleApi::new();
     let token = get_token().await;
 
     // List all properties the token can access
-    let sites = SearchConsoleApi::sites()
-        .list(&token)
-        .await
-        .expect("failed to list sites");
+    let sites = api.sites().list(&token).await.expect("failed to list sites");
     println!("{:?}", sites);
 
     // Get one property (includes the permission level)
-    let site = SearchConsoleApi::sites()
+    let site = api
+        .sites()
         .get(&token, "https://example.com/")
         .await
         .expect("failed to get site");
@@ -222,6 +272,7 @@ use google_search_console_api::SearchConsoleApi;
 
 #[tokio::main]
 async fn main() {
+    let api = SearchConsoleApi::new();
     let token = get_token().await;
 
     let request = RequestUrlInspection {
@@ -230,35 +281,13 @@ async fn main() {
         language_code: "en".to_string(),
     };
 
-    let result = SearchConsoleApi::url_inspection()
+    let result = api
+        .url_inspection()
         .inspect(&token, &request)
         .await
         .expect("failed to inspect URL");
 
     println!("{:?}", result.inspection_result);
-}
-```
-
-## Mobile-Friendly Test
-
-This endpoint uses a Google API key instead of an OAuth2 token.
-
-```rust
-use google_search_console_api::mobile_friendly_test::RequestMobileFriendlyTest;
-use google_search_console_api::SearchConsoleApi;
-
-#[tokio::main]
-async fn main() {
-    let api_key = "YOUR_API_KEY";
-
-    let request = RequestMobileFriendlyTest::new("https://example.com/").with_screenshot();
-
-    let result = SearchConsoleApi::mobile_friendly_test()
-        .run(api_key, &request)
-        .await
-        .expect("failed to run mobile-friendly test");
-
-    println!("{:?}", result);
 }
 ```
 
@@ -270,16 +299,38 @@ with `?`, `anyhow`, `thiserror` and friends.
 ```rust
 use google_search_console_api::{GoogleApiError, SearchConsoleApi};
 
-match SearchConsoleApi::sites().list(&token).await {
+match api.sites().list(&token).await {
     Ok(sites) => println!("{:?}", sites),
+    Err(GoogleApiError::Api { status: 401, .. }) => eprintln!("token is invalid or expired"),
     Err(GoogleApiError::Api { status: 403, message }) => eprintln!("no access to this property: {message}"),
     Err(GoogleApiError::Api { status: 429, .. }) => eprintln!("rate limited, retry later"),
     Err(GoogleApiError::Api { status, message }) => eprintln!("API error {status}: {message}"),
-    Err(GoogleApiError::Auth(e)) => eprintln!("token problem: {e}"),
-    Err(GoogleApiError::Connection(e)) => eprintln!("network error: {e}"),
+    Err(GoogleApiError::Connection(e)) => eprintln!("network error or timeout: {e}"),
     Err(GoogleApiError::JsonParse(body)) => eprintln!("unexpected response: {body}"),
 }
 ```
+
+## Upgrading from 0.3
+
+0.4 changes the entry point and is not backward compatible.
+
+| 0.3 | 0.4 |
+| --- | --- |
+| `SearchConsoleApi::search_analytics().query(token, site, request)` | `let api = SearchConsoleApi::new();` then `api.search_analytics().query(token, site, &request)` (same for `sitemaps()`, `sites()`, `url_inspection()`) |
+| — | `api.search_analytics().query_raw(token, site, &request)` returns the response as `serde_json::Value` |
+| Row `clicks` / `impressions` / `ctr` / `position`: `Option<f32>` | `Option<f64>` |
+| `SearchAnalyticsQueryResponse { rows, response_aggregation_type }` | adds `metadata: Option<SearchAnalyticsMetadata>` |
+| `DimensionFilterGroup { group_type, filters }` | adds `filter_lists`; build it with `..Default::default()` |
+| `DataState::default()` is `All` | `Final` (what Google uses when `dataState` is omitted); `HourlyAll` added |
+| `sitemaps().put(...)` (sent a POST Google does not have) | removed; `sitemaps().submit(...)` also resubmits |
+| `sites().add` / `sites().delete` / `sitemaps().submit` / `sitemaps().delete` return `serde_json::Value` | return `()` (Google's response has no body) |
+| `sitemaps().get(...)` returns `serde_json::Value` | returns `types::Sitemap`, the same type as the items of `sitemaps().list` |
+| `SearchConsoleApi::mobile_friendly_test()`, module `mobile_friendly_test` | removed: Google retired the Mobile-Friendly Test API on 2023-12-01 |
+| `GoogleApiError::Auth` (never returned) | removed; an invalid token is `GoogleApiError::Api { status: 401, .. }` |
+| No client timeout | 120 seconds by default; `with_client` uses the timeout of your client instead |
+
+New enum values: `Dimension::Hour`, `Dimension::BrandedClassification`, `SearchType::WebMultimodal`,
+`AggregationType::ByNewsShowcasePanel`. A `match` that lists every variant of these enums needs the new arms.
 
 ## FAQ
 
@@ -294,7 +345,8 @@ trailing slash included) or `sc-domain:example.com` (domain property). The libra
 
 **How far back can I query?**
 Search Analytics keeps the last 16 months. Data for the most recent 2–3 days may be incomplete; use
-`data_state(DataState::All)` to include it.
+`data_state(DataState::All)` to include it. The response's `metadata.first_incomplete_date` then tells
+you from which date the numbers may still change.
 
 **Why does Search Analytics return no rows?**
 Usually the token does not have access to the property, the date range is in the future, or the
@@ -311,7 +363,7 @@ The client is async only. Wrap calls in a Tokio runtime (`tokio::runtime::Runtim
 
 Google Search Console API（旧 Webmasters API）を Rust から呼ぶための非公式クライアントです。
 検索アナリティクス（クリック数・表示回数・CTR・掲載順位をクエリ／ページ／国／デバイス／日付別に取得）、
-サイトマップの登録・削除、プロパティの一覧、URL 検査（インデックス登録状況）、モバイルフレンドリーテストに対応しています。
+サイトマップの登録・削除、プロパティの一覧、URL 検査（インデックス登録状況）に対応しています。
 SEO ダッシュボードの作成、Search Console データの DB や CSV への書き出し、デプロイ後のサイトマップ自動送信などに使えます。
 認証は OAuth2 のアクセストークンを文字列で渡すだけなので、サービスアカウントでも自前の認証基盤でも利用できます。
 
@@ -321,7 +373,6 @@ SEO ダッシュボードの作成、Search Console データの DB や CSV へ�
 - [Sitemaps](https://developers.google.com/webmaster-tools/v1/sitemaps)
 - [Sites](https://developers.google.com/webmaster-tools/v1/sites)
 - [URL Inspection](https://developers.google.com/webmaster-tools/v1/urlInspection.index/inspect)
-- [Mobile-Friendly Test](https://developers.google.com/webmaster-tools/v1/urlTestingTools.mobileFriendlyTest/run)
 - [Rust API docs on docs.rs](https://docs.rs/google-search-console-api)
 
 ## License
